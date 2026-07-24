@@ -131,10 +131,7 @@ private struct MetadataDetailSheet: View {
                         if let date = metadata.creationDate {
                             MetadataRow(
                                 title: "拍摄时间",
-                                value: date.formatted(
-                                    date: .abbreviated,
-                                    time: .standard
-                                )
+                                value: localizedDate(date)
                             )
                         }
                         MetadataRow(
@@ -194,6 +191,19 @@ private struct MetadataDetailSheet: View {
         }
         return CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
     }
+
+    private func localizedDate(_ date: Date) -> String {
+        date.formatted(
+            .dateTime
+                .locale(Locale(identifier: "zh_Hans_CN"))
+                .year()
+                .month(.wide)
+                .day()
+                .hour(.twoDigits(amPM: .omitted))
+                .minute(.twoDigits)
+                .second(.twoDigits)
+        )
+    }
 }
 
 private struct MetadataChip: View {
@@ -213,12 +223,16 @@ private struct MetadataRow: View {
     let value: String
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
+        HStack(alignment: .top, spacing: 12) {
             Text(title)
                 .foregroundStyle(.secondary)
-            Spacer()
+                .fixedSize(horizontal: true, vertical: false)
             Text(value)
                 .multilineTextAlignment(.trailing)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .layoutPriority(1)
                 .textSelection(.enabled)
         }
         .font(.subheadline)
