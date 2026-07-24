@@ -340,7 +340,7 @@ private struct PhotoDeckHomeView: View {
                 .foregroundStyle(Color.keepGreen)
 
             VStack(spacing: 7) {
-                Text("这轮看完了")
+                Text("照片已全部整理")
                     .font(.title.bold())
                 Text("已保留 \(store.keptCount) 张，待删除 \(store.pendingDeletionCount) 张。")
                     .foregroundStyle(.secondary)
@@ -357,7 +357,7 @@ private struct PhotoDeckHomeView: View {
                 )
             }
 
-            Button("检查新加入的照片") {
+            Button("刷新") {
                 store.refreshForNewPhotos()
             }
             .buttonStyle(.bordered)
