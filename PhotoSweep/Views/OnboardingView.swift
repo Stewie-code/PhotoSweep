@@ -239,7 +239,13 @@ private struct OnboardingPageView: View {
                         .textCase(.uppercase)
 
                     Text(page.title)
-                        .font(.system(size: 31, weight: .bold, design: .rounded))
+                        .font(
+                            .system(
+                                .largeTitle,
+                                design: .rounded,
+                                weight: .bold
+                            )
+                        )
                         .multilineTextAlignment(.center)
                         .minimumScaleFactor(0.85)
 

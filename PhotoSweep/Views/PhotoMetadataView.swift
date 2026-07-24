@@ -4,9 +4,13 @@ import SwiftUI
 
 struct PhotoMetadataView: View {
     let item: PhotoDeckItem
+    let libraryRevision: Int
 
     @State private var metadata: PhotoMetadata?
     @State private var showDetails = false
+    @State private var metadataLoadFailed = false
+    @State private var isRetryingMetadata = false
+    @State private var retryToken = 0
 
     var body: some View {
         Group {
@@ -29,37 +33,29 @@ struct PhotoMetadataView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.72)
 
-                    HStack(spacing: 8) {
-                        Image(systemName: "camera")
-                            .foregroundStyle(Color.accentCyan)
-                        Text(metadata.cameraText ?? metadata.lensModel ?? "没有相机 EXIF 信息")
-                            .lineLimit(1)
-                        Spacer()
-                        Button("详细 EXIF") {
-                            showDetails = true
-                        }
-                        .font(.footnote.weight(.semibold))
-                    }
-                    .font(.footnote)
+                    cameraInformationRow(metadata)
 
                     HStack(spacing: 8) {
                         Image(systemName: "mappin.and.ellipse")
-                            .foregroundStyle(metadata.hasCoordinate ? Color.accentCyan : .secondary)
+                            .foregroundStyle(
+                                metadata.hasCoordinate
+                                    ? Color.white
+                                    : .secondary
+                            )
                         Text(locationSummary(metadata))
                             .lineLimit(1)
                         Spacer()
                         if item.isLivePhoto {
                             Label("LIVE", systemImage: "livephoto")
                                 .font(.caption2.bold())
-                                .foregroundStyle(Color.accentCyan)
+                                .foregroundStyle(Color.white)
                         }
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 }
-                .sheet(isPresented: $showDetails) {
-                    MetadataDetailSheet(item: item, metadata: metadata)
-                }
+            } else if metadataLoadFailed {
+                metadataRetryButton
             } else {
                 HStack(spacing: 10) {
                     ProgressView()
@@ -69,12 +65,130 @@ struct PhotoMetadataView: View {
                 .font(.footnote)
             }
         }
-        .task(id: item.id) {
-            metadata = nil
-            try? await Task.sleep(nanoseconds: 220_000_000)
-            guard !Task.isCancelled else { return }
-            metadata = await PhotoMetadataService.shared.metadata(for: item)
+        .sheet(isPresented: $showDetails) {
+            if let metadata {
+                MetadataDetailSheet(item: item, metadata: metadata)
+            } else {
+                ZStack {
+                    Color.appBackground
+                        .ignoresSafeArea()
+                    ProgressView("正在刷新照片信息…")
+                        .tint(.white)
+                }
+                .preferredColorScheme(.dark)
+            }
         }
+        .task(
+            id: MetadataTaskID(
+                assetID: item.id,
+                libraryRevision: libraryRevision,
+                retryToken: retryToken
+            )
+        ) {
+            metadata = nil
+            metadataLoadFailed = false
+            isRetryingMetadata = false
+            do {
+                try await Task.sleep(nanoseconds: 220_000_000)
+            } catch {
+                return
+            }
+
+            let firstResult = await PhotoMetadataService.shared.metadata(
+                for: item
+            )
+            guard !Task.isCancelled else { return }
+            metadata = firstResult.metadata
+
+            if firstResult.shouldRetry {
+                isRetryingMetadata = true
+                do {
+                    try await Task.sleep(nanoseconds: 1_500_000_000)
+                } catch {
+                    return
+                }
+
+                let retryResult = await PhotoMetadataService.shared.metadata(
+                    for: item
+                )
+                guard !Task.isCancelled else { return }
+                metadata = retryResult.metadata ?? metadata
+                metadataLoadFailed =
+                    retryResult.shouldRetry || metadata == nil
+                isRetryingMetadata = false
+            } else {
+                metadataLoadFailed = metadata == nil
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func cameraInformationRow(
+        _ metadata: PhotoMetadata
+    ) -> some View {
+        if metadataLoadFailed {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    metadataRetryButton
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    metadataDetailsButton
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    metadataRetryButton
+                        .fixedSize(horizontal: false, vertical: true)
+                    metadataDetailsButton
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+        } else {
+            HStack(spacing: 8) {
+                Image(systemName: "camera")
+                    .foregroundStyle(Color.white)
+                if isRetryingMetadata {
+                    Text("正在重试 EXIF…")
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Text(
+                        metadata.cameraText
+                            ?? metadata.lensModel
+                            ?? "没有相机 EXIF 信息"
+                    )
+                    .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                metadataDetailsButton
+            }
+            .font(.footnote)
+        }
+    }
+
+    private var metadataRetryButton: some View {
+        Button {
+            retryToken &+= 1
+        } label: {
+            Label(
+                "EXIF 加载失败，重试",
+                systemImage: "camera"
+            )
+        }
+        .font(.footnote)
+        .foregroundStyle(Color.deleteRed)
+    }
+
+    private var metadataDetailsButton: some View {
+        Button(
+            metadataLoadFailed ? "照片信息" : "详细 EXIF"
+        ) {
+            showDetails = true
+        }
+        .font(.footnote.weight(.semibold))
+        .foregroundStyle(Color.white)
     }
 
     private func locationSummary(_ metadata: PhotoMetadata) -> String {
@@ -83,6 +197,12 @@ struct PhotoMetadataView: View {
         }
         return String(format: "%.5f, %.5f", latitude, longitude)
     }
+}
+
+private struct MetadataTaskID: Equatable {
+    let assetID: String
+    let libraryRevision: Int
+    let retryToken: Int
 }
 
 private struct MetadataDetailSheet: View {
@@ -182,6 +302,7 @@ private struct MetadataDetailSheet: View {
                 }
             }
         }
+        .tint(.white)
         .preferredColorScheme(.dark)
     }
 

@@ -8,6 +8,7 @@ struct ContentView: View {
     @AppStorage("PhotoSweep.hasCompletedOnboarding.v1")
     private var hasCompletedOnboarding = false
     @State private var isShowingTutorial = false
+    @State private var displayedErrorMessage: String?
 
     var body: some View {
         Group {
@@ -29,6 +30,7 @@ struct ContentView: View {
                     .background(Color.appBackground.ignoresSafeArea())
                     .toolbarColorScheme(.dark, for: .navigationBar)
                 }
+                .tint(.white)
             } else {
                 OnboardingView {
                     hasCompletedOnboarding = true
@@ -51,18 +53,35 @@ struct ContentView: View {
                 store.saveProgressImmediately()
             }
         }
+        .onChange(
+            of: store.errorMessage,
+            initial: true
+        ) { _, newMessage in
+            if let newMessage {
+                displayedErrorMessage = newMessage
+            }
+        }
         .alert(
             "出现问题",
             isPresented: Binding(
-                get: { store.errorMessage != nil },
-                set: { if !$0 { store.errorMessage = nil } }
+                get: { displayedErrorMessage != nil },
+                set: { if !$0 { dismissPresentedError() } }
             )
         ) {
+            if store.canResetProgress {
+                Button("重置本地整理记录", role: .destructive) {
+                    dismissPresentedError()
+                    Task { @MainActor in
+                        await Task.yield()
+                        store.resetUnreadableProgress()
+                    }
+                }
+            }
             Button("好", role: .cancel) {
-                store.errorMessage = nil
+                dismissPresentedError()
             }
         } message: {
-            Text(store.errorMessage ?? "")
+            Text(displayedErrorMessage ?? "")
         }
         .alert(
             "操作完成",
@@ -76,6 +95,14 @@ struct ContentView: View {
             }
         } message: {
             Text(store.completionMessage ?? "")
+        }
+    }
+
+    private func dismissPresentedError() {
+        guard let displayedErrorMessage else { return }
+        self.displayedErrorMessage = nil
+        if store.errorMessage == displayedErrorMessage {
+            store.errorMessage = nil
         }
     }
 }
@@ -93,16 +120,22 @@ private struct PermissionView: View {
 
                     ZStack {
                         Circle()
-                            .fill(Color.accentCyan.opacity(0.14))
+                            .fill(Color.white.opacity(0.14))
                             .frame(width: 112, height: 112)
                         Image(systemName: "rectangle.stack.badge.play")
                             .font(.system(size: 46, weight: .medium))
-                            .foregroundStyle(Color.accentCyan)
+                            .foregroundStyle(Color.white)
                     }
 
                     VStack(spacing: 10) {
                         Text("一张一张，轻松整理")
-                            .font(.system(size: 32, weight: .bold, design: .rounded))
+                            .font(
+                                .system(
+                                    .largeTitle,
+                                    design: .rounded,
+                                    weight: .bold
+                                )
+                            )
                             .multilineTextAlignment(.center)
                         Text("照片可随机或按拍摄时间出现。左右滑保留，上划加入待删除；Live Photo 和 EXIF 信息都会保留显示。")
                             .foregroundStyle(.secondary)
@@ -117,12 +150,22 @@ private struct PermissionView: View {
                             ) else { return }
                             UIApplication.shared.open(url)
                         }
-                        .buttonStyle(PrimaryButtonStyle())
+                        .buttonStyle(
+                            PrimaryButtonStyle(
+                                tint: .white,
+                                foreground: .black
+                            )
+                        )
                     } else {
                         Button("选择照片权限") {
                             store.requestAccess()
                         }
-                        .buttonStyle(PrimaryButtonStyle())
+                        .buttonStyle(
+                            PrimaryButtonStyle(
+                                tint: .white,
+                                foreground: .black
+                            )
+                        )
                     }
 
                     Label(
@@ -136,7 +179,15 @@ private struct PermissionView: View {
                         onShowTutorial()
                     }
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Color.accentCyan)
+                    .foregroundStyle(Color.white)
+
+                    if store.canResetProgress {
+                        Button("处理本地整理记录") {
+                            store.showProgressResetPrompt()
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color.deleteRed)
+                    }
 
                     Spacer(minLength: 24)
                 }
@@ -156,6 +207,26 @@ private struct PhotoDeckHomeView: View {
 
     var body: some View {
         VStack(spacing: 10) {
+            if !store.isProgressPersistenceAvailable {
+                HStack(spacing: 8) {
+                    Label(
+                        store.canResetProgress
+                            ? "本地整理记录需要处理后才能继续"
+                            : "整理进度无法保存，请重新打开 App",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    Spacer(minLength: 4)
+                    if store.canResetProgress {
+                        Button("处理") {
+                            store.showProgressResetPrompt()
+                        }
+                        .fontWeight(.semibold)
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(Color.deleteRed)
+            }
+
             if store.isLimited {
                 HStack(spacing: 8) {
                     Label(
@@ -167,17 +238,22 @@ private struct PhotoDeckHomeView: View {
                         presentLimitedLibraryPicker()
                     }
                     .fontWeight(.semibold)
+                    .disabled(
+                        store.isLoadingLibrary || store.isDeletingPhotos
+                    )
                 }
                 .font(.caption)
-                .foregroundStyle(Color.accentCyan)
+                .foregroundStyle(Color.white)
             }
 
             Group {
-                if store.isLoadingLibrary {
-                    loadingState
-                } else if let item = store.currentItem {
+                if let item = store.currentItem {
                     PhotoCardView(
                         item: item,
+                        libraryRevision: store.libraryRevision,
+                        isInteractionEnabled:
+                            store.isProgressPersistenceAvailable
+                            && !store.isDeletingPhotos,
                         onDecision: { decision in
                             store.decideCurrentPhoto(
                                 decision,
@@ -189,6 +265,8 @@ private struct PhotoDeckHomeView: View {
                         }
                     )
                     .id(item.id)
+                } else if store.isLoadingLibrary {
+                    loadingState
                 } else {
                     finishedState
                 }
@@ -197,7 +275,7 @@ private struct PhotoDeckHomeView: View {
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 10)
-        .task(id: mediaPreloadItemIDs) {
+        .task(id: mediaPreloadTaskID) {
             guard scenePhase == .active else { return }
             PhotoMediaPipeline.shared.prepare(items: mediaPreloadItems)
         }
@@ -216,7 +294,11 @@ private struct PhotoDeckHomeView: View {
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 orderMenu
-                    .disabled(isCardTransitioning)
+                    .disabled(
+                        isCardTransitioning
+                            || store.isLoadingLibrary
+                            || store.isDeletingPhotos
+                    )
             }
 
             ToolbarItem(placement: .principal) {
@@ -243,7 +325,12 @@ private struct PhotoDeckHomeView: View {
                         systemImage: "trash"
                     )
                 }
-                .disabled(store.pendingDeletionCount == 0 || isCardTransitioning)
+                .disabled(
+                    store.pendingDeletionCount == 0
+                        || isCardTransitioning
+                        || store.isLoadingLibrary
+                        || store.isDeletingPhotos
+                )
                 .accessibilityLabel("待删除照片")
                 .accessibilityValue("\(store.pendingDeletionCount) 张")
 
@@ -254,7 +341,12 @@ private struct PhotoDeckHomeView: View {
                 } label: {
                     Label("撤回", systemImage: "arrow.uturn.backward")
                 }
-                .disabled(!store.canUndo || isCardTransitioning)
+                .disabled(
+                    !store.canUndo
+                        || isCardTransitioning
+                        || store.isLoadingLibrary
+                        || store.isDeletingPhotos
+                )
             }
         }
     }
@@ -288,8 +380,11 @@ private struct PhotoDeckHomeView: View {
         PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: presenter)
     }
 
-    private var mediaPreloadItemIDs: [String] {
-        mediaPreloadItems.map(\.id)
+    private var mediaPreloadTaskID: MediaPreloadTaskID {
+        MediaPreloadTaskID(
+            libraryRevision: store.libraryRevision,
+            itemIDs: mediaPreloadItems.map(\.id)
+        )
     }
 
     private var orderMenu: some View {
@@ -313,7 +408,7 @@ private struct PhotoDeckHomeView: View {
                 Text(store.deckOrder.title)
             }
             .font(.footnote.weight(.semibold))
-            .foregroundStyle(Color.accentCyan)
+            .foregroundStyle(Color.white)
         }
     }
 
@@ -321,7 +416,7 @@ private struct PhotoDeckHomeView: View {
         VStack(spacing: 16) {
             ProgressView()
                 .controlSize(.large)
-                .tint(Color.accentCyan)
+                .tint(Color.white)
             Text(
                 store.deckOrder == .random
                     ? "正在准备随机照片顺序…"
@@ -332,48 +427,76 @@ private struct PhotoDeckHomeView: View {
     }
 
     private var finishedState: some View {
-        VStack(spacing: 20) {
-            Spacer()
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(spacing: 20) {
+                    Spacer(minLength: 16)
 
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 62))
-                .foregroundStyle(Color.keepGreen)
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 62))
+                        .foregroundStyle(Color.keepGreen)
 
-            VStack(spacing: 7) {
-                Text("照片已全部整理")
-                    .font(.title.bold())
-                Text("已保留 \(store.keptCount) 张，待删除 \(store.pendingDeletionCount) 张。")
-                    .foregroundStyle(.secondary)
-            }
+                    VStack(spacing: 7) {
+                        Text("照片已全部整理")
+                            .font(.title.bold())
+                        Text("已保留 \(store.keptCount) 张，待删除 \(store.pendingDeletionCount) 张。")
+                            .foregroundStyle(.secondary)
+                    }
 
-            if store.pendingDeletionCount > 0 {
-                NavigationLink {
-                    ReviewDeletionView()
-                } label: {
-                    Label("检查待删除照片", systemImage: "trash")
+                    if store.pendingDeletionCount > 0 {
+                        NavigationLink {
+                            ReviewDeletionView()
+                        } label: {
+                            Label("检查待删除照片", systemImage: "trash")
+                        }
+                        .buttonStyle(
+                            PrimaryButtonStyle(
+                                tint: .deleteRed,
+                                foreground: .white
+                            )
+                        )
+                        .disabled(store.isDeletingPhotos)
+                    }
+
+                    Button("刷新") {
+                        store.refreshForNewPhotos()
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                    .disabled(
+                        !store.isProgressPersistenceAvailable
+                            || store.isDeletingPhotos
+                    )
+
+                    Button {
+                        store.reviewKeptPhotosAgain()
+                    } label: {
+                        Label(
+                            "再次整理已保留照片",
+                            systemImage: "arrow.clockwise"
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                    .disabled(
+                        !store.isProgressPersistenceAvailable
+                            || store.isDeletingPhotos
+                    )
+
+                    Spacer(minLength: 16)
                 }
-                .buttonStyle(
-                    PrimaryButtonStyle(tint: .deleteRed, foreground: .white)
+                .padding(22)
+                .frame(
+                    maxWidth: .infinity,
+                    minHeight: proxy.size.height
                 )
+                .multilineTextAlignment(.center)
             }
-
-            Button("刷新") {
-                store.refreshForNewPhotos()
-            }
-            .buttonStyle(.bordered)
-            .tint(.white)
-
-            Button {
-                store.reviewKeptPhotosAgain()
-            } label: {
-                Label("再次整理已保留照片", systemImage: "arrow.clockwise")
-            }
-            .buttonStyle(.bordered)
-            .tint(.white)
-
-            Spacer()
         }
-        .multilineTextAlignment(.center)
-        .padding(22)
     }
+}
+
+private struct MediaPreloadTaskID: Equatable {
+    let libraryRevision: Int
+    let itemIDs: [String]
 }

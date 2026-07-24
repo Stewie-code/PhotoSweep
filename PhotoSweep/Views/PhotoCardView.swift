@@ -2,6 +2,8 @@ import SwiftUI
 
 struct PhotoCardView: View {
     let item: PhotoDeckItem
+    let libraryRevision: Int
+    let isInteractionEnabled: Bool
     let onDecision: (PhotoDecision) -> Void
     let onTransitionChanged: (Bool) -> Void
 
@@ -12,7 +14,10 @@ struct PhotoCardView: View {
         GeometryReader { proxy in
             VStack(spacing: 0) {
                 ZStack(alignment: .topLeading) {
-                    PhotoMediaView(item: item)
+                    PhotoMediaView(
+                        item: item,
+                        libraryRevision: libraryRevision
+                    )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                     if item.isLivePhoto {
@@ -29,7 +34,10 @@ struct PhotoCardView: View {
                 .layoutPriority(1)
 
                 VStack(alignment: .leading, spacing: 10) {
-                    PhotoMetadataView(item: item)
+                    PhotoMetadataView(
+                        item: item,
+                        libraryRevision: libraryRevision
+                    )
 
                     Divider()
                         .overlay(Color.white.opacity(0.08))
@@ -56,11 +64,27 @@ struct PhotoCardView: View {
             .simultaneousGesture(dragGesture(containerSize: proxy.size))
             .animation(.interactiveSpring(response: 0.28, dampingFraction: 0.82), value: offset)
         }
-        .accessibilityAction(named: "保留") {
-            finish(.keep, exitOffset: CGSize(width: 700, height: 0))
-        }
-        .accessibilityAction(named: "加入待删除") {
-            finish(.delete, exitOffset: CGSize(width: 0, height: -900))
+        .modifier(
+            PhotoCardAccessibilityActionsModifier(
+                isEnabled: isInteractionEnabled,
+                onKeep: {
+                    finish(
+                        .keep,
+                        exitOffset: CGSize(width: 700, height: 0)
+                    )
+                },
+                onDelete: {
+                    finish(
+                        .delete,
+                        exitOffset: CGSize(width: 0, height: -900)
+                    )
+                }
+            )
+        )
+        .onChange(of: isInteractionEnabled) { _, isEnabled in
+            if !isEnabled && !isFinishingGesture {
+                offset = .zero
+            }
         }
     }
 
@@ -94,11 +118,19 @@ struct PhotoCardView: View {
     private func dragGesture(containerSize: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 22)
             .onChanged { value in
-                guard !isFinishingGesture else { return }
+                guard isInteractionEnabled, !isFinishingGesture else {
+                    return
+                }
                 offset = value.translation
             }
             .onEnded { value in
-                guard !isFinishingGesture else { return }
+                guard !isFinishingGesture else {
+                    return
+                }
+                guard isInteractionEnabled else {
+                    offset = .zero
+                    return
+                }
 
                 let translation = value.predictedEndTranslation
                 let upwardDelete = translation.height < -110
@@ -124,7 +156,7 @@ struct PhotoCardView: View {
     }
 
     private func finish(_ decision: PhotoDecision, exitOffset: CGSize) {
-        guard !isFinishingGesture else { return }
+        guard isInteractionEnabled, !isFinishingGesture else { return }
         isFinishingGesture = true
         onTransitionChanged(true)
 
@@ -138,6 +170,23 @@ struct PhotoCardView: View {
             onTransitionChanged(false)
             offset = .zero
             isFinishingGesture = false
+        }
+    }
+}
+
+private struct PhotoCardAccessibilityActionsModifier: ViewModifier {
+    let isEnabled: Bool
+    let onKeep: () -> Void
+    let onDelete: () -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content
+                .accessibilityAction(named: "保留", onKeep)
+                .accessibilityAction(named: "加入待删除", onDelete)
+        } else {
+            content
         }
     }
 }

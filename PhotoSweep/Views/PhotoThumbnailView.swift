@@ -5,6 +5,7 @@ import UIKit
 
 struct PhotoMediaView: View {
     let item: PhotoDeckItem
+    let libraryRevision: Int
 
     @StateObject private var loader = PhotoMediaLoader()
 
@@ -52,7 +53,12 @@ struct PhotoMediaView: View {
                 .padding(.bottom, 16)
             }
         }
-        .task(id: item.id) {
+        .task(
+            id: PhotoAssetTaskID(
+                assetID: item.id,
+                libraryRevision: libraryRevision
+            )
+        ) {
             loader.load(item: item)
         }
         .onDisappear {
@@ -107,7 +113,15 @@ private final class PhotoMediaLoader: ObservableObject {
         }
         observation = nil
         itemID = nil
+        image = nil
+        livePhoto = nil
+        didFail = false
     }
+}
+
+private struct PhotoAssetTaskID: Equatable {
+    let assetID: String
+    let libraryRevision: Int
 }
 
 @MainActor
@@ -230,6 +244,19 @@ final class PhotoMediaPipeline {
         }
     }
 
+    func invalidateForLibraryChange() {
+        updateImagePreheating(items: [])
+        retainedItemIDs.removeAll()
+        cache.removeAll()
+        failedItemIDs.removeAll()
+
+        let requestsToCancel = Array(requests.values)
+        requests.removeAll()
+        for request in requestsToCancel {
+            imageManager.cancelImageRequest(request.requestID)
+        }
+    }
+
     fileprivate func observe(
         item: PhotoDeckItem,
         onUpdate: @escaping (Update) -> Void
@@ -300,7 +327,10 @@ final class PhotoMediaPipeline {
         let requestID: PHImageRequestID
         if item.isLivePhoto {
             let options = PHLivePhotoRequestOptions()
-            options.deliveryMode = .opportunistic
+            // A degraded Live Photo does not contain everything required for
+            // playback. Waiting for the final result avoids replacing the
+            // resource while the user's first press is in progress.
+            options.deliveryMode = .highQualityFormat
             options.isNetworkAccessAllowed = true
 
             requestID = imageManager.requestLivePhoto(
@@ -446,13 +476,25 @@ final class PhotoMediaPipeline {
         }
 
         if let media {
-            if !isDegraded,
-               retainedItemIDs.contains(itemID)
-                || subscriptions[itemID]?.isEmpty == false {
-                cache[itemID] = media
+            let canDeliverMedia: Bool
+            switch media {
+            case .livePhoto:
+                // Defensively ignore incomplete Live Photos even when the
+                // request asks Photos for a single high-quality result.
+                canDeliverMedia = !isDegraded
+            case .image:
+                canDeliverMedia = true
             }
-            failedItemIDs.remove(itemID)
-            notify(.media(media), for: itemID)
+
+            if canDeliverMedia {
+                if !isDegraded,
+                   retainedItemIDs.contains(itemID)
+                    || subscriptions[itemID]?.isEmpty == false {
+                    cache[itemID] = media
+                }
+                failedItemIDs.remove(itemID)
+                notify(.media(media), for: itemID)
+            }
         }
 
         if isDegraded {
@@ -486,24 +528,33 @@ private struct LivePhotoPlayerView: UIViewRepresentable {
         Coordinator()
     }
 
-    func makeUIView(context: Context) -> PHLivePhotoView {
-        let view = PHLivePhotoView()
+    func makeUIView(context: Context) -> AutoPlayingLivePhotoView {
+        let view = AutoPlayingLivePhotoView()
         view.contentMode = .scaleAspectFit
         view.isMuted = false
+        view.delegate = view
         return view
     }
 
-    func updateUIView(_ view: PHLivePhotoView, context: Context) {
-        view.livePhoto = livePhoto
-
+    func updateUIView(
+        _ view: AutoPlayingLivePhotoView,
+        context: Context
+    ) {
         if context.coordinator.lastAssetID != assetID
             || context.coordinator.lastLivePhoto !== livePhoto {
             context.coordinator.lastAssetID = assetID
             context.coordinator.lastLivePhoto = livePhoto
-            DispatchQueue.main.async {
-                view.startPlayback(with: .hint)
-            }
+            view.present(livePhoto)
         }
+    }
+
+    static func dismantleUIView(
+        _ view: AutoPlayingLivePhotoView,
+        coordinator: Coordinator
+    ) {
+        view.stopAndClear()
+        coordinator.lastAssetID = nil
+        coordinator.lastLivePhoto = nil
     }
 
     final class Coordinator {
@@ -512,48 +563,234 @@ private struct LivePhotoPlayerView: UIViewRepresentable {
     }
 }
 
+@MainActor
+private final class AutoPlayingLivePhotoView:
+    PHLivePhotoView,
+    PHLivePhotoViewDelegate
+{
+    private var playbackGeneration = 0
+    private var shouldStartAutomatically = false
+    private var didBeginAutomaticPlayback = false
+    private var automaticPlaybackTask: Task<Void, Never>?
+
+    func present(_ livePhoto: PHLivePhoto) {
+        guard self.livePhoto !== livePhoto else { return }
+
+        automaticPlaybackTask?.cancel()
+        automaticPlaybackTask = nil
+        stopPlayback()
+        self.livePhoto = livePhoto
+        playbackGeneration &+= 1
+        shouldStartAutomatically = true
+        didBeginAutomaticPlayback = false
+        startAutomaticPlaybackIfReady()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+
+        if window == nil {
+            automaticPlaybackTask?.cancel()
+            automaticPlaybackTask = nil
+            playbackGeneration &+= 1
+            stopPlayback()
+        } else {
+            startAutomaticPlaybackIfReady()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        startAutomaticPlaybackIfReady()
+    }
+
+    func stopAndClear() {
+        automaticPlaybackTask?.cancel()
+        automaticPlaybackTask = nil
+        shouldStartAutomatically = false
+        didBeginAutomaticPlayback = false
+        playbackGeneration &+= 1
+        stopPlayback()
+        livePhoto = nil
+        delegate = nil
+    }
+
+    func livePhotoView(
+        _ livePhotoView: PHLivePhotoView,
+        willBeginPlaybackWith playbackStyle: PHLivePhotoViewPlaybackStyle
+    ) {
+        guard playbackStyle == .full else { return }
+        didBeginAutomaticPlayback = true
+        shouldStartAutomatically = false
+    }
+
+    private func startAutomaticPlaybackIfReady() {
+        guard shouldStartAutomatically,
+              automaticPlaybackTask == nil,
+              window != nil,
+              !bounds.isEmpty else {
+            return
+        }
+
+        let expectedGeneration = playbackGeneration
+        automaticPlaybackTask = Task { @MainActor [weak self] in
+            let attemptDelays: [Duration] = [
+                .milliseconds(80),
+                .milliseconds(180)
+            ]
+
+            for delay in attemptDelays {
+                try? await Task.sleep(for: delay)
+
+                guard !Task.isCancelled,
+                      let self,
+                      self.playbackGeneration == expectedGeneration else {
+                    return
+                }
+
+                guard self.shouldStartAutomatically,
+                      self.window != nil,
+                      !self.bounds.isEmpty else {
+                    self.automaticPlaybackTask = nil
+                    return
+                }
+
+                self.startPlayback(with: .full)
+                if self.didBeginAutomaticPlayback {
+                    self.automaticPlaybackTask = nil
+                    return
+                }
+
+                // If Photos has not reported playback beginning, give its
+                // internal player a moment and then make one final attempt.
+                try? await Task.sleep(for: .milliseconds(160))
+                guard !Task.isCancelled,
+                      self.playbackGeneration == expectedGeneration else {
+                    return
+                }
+                if self.didBeginAutomaticPlayback {
+                    self.automaticPlaybackTask = nil
+                    return
+                }
+            }
+
+            guard let self,
+                  self.playbackGeneration == expectedGeneration else {
+                return
+            }
+            self.shouldStartAutomatically = false
+            self.automaticPlaybackTask = nil
+        }
+    }
+}
+
 struct PhotoThumbnailView: View {
-    let assetID: String
+    let item: PhotoDeckItem
+    let libraryRevision: Int
     let size: CGSize
+    let actionAccessibilityLabel: String
+    let actionAccessibilityValue: String
+    let actionAccessibilityHint: String
+    let onSelect: () -> Void
 
     @State private var image: UIImage?
+    @State private var didFail = false
+    @State private var isRetrying = false
     @State private var requestID: PHImageRequestID?
+    @State private var requestGeneration = 0
 
     var body: some View {
         ZStack {
-            Color.white.opacity(0.06)
+            Button {
+                onSelect()
+            } label: {
+                ZStack {
+                    Color.white.opacity(0.06)
 
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                ProgressView()
-                    .tint(.secondary)
+                    if let image {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                    } else if didFail {
+                        Image(systemName: "photo.badge.exclamationmark")
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ProgressView()
+                            .tint(.secondary)
+                    }
+                }
+                .frame(width: size.width, height: size.height)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(actionAccessibilityLabel)
+            .accessibilityValue(actionAccessibilityValue)
+            .accessibilityHint(actionAccessibilityHint)
+
+            if didFail {
+                Button {
+                    isRetrying = true
+                    loadThumbnail()
+                } label: {
+                    ViewThatFits {
+                        Label("重试", systemImage: "arrow.clockwise")
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .font(.caption.bold())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7)
+                    .background(.black.opacity(0.66), in: Capsule())
+                }
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel("重新加载照片缩略图")
             }
         }
         .frame(width: size.width, height: size.height)
         .clipped()
-        .task(id: assetID) {
+        .task(
+            id: PhotoAssetTaskID(
+                assetID: item.id,
+                libraryRevision: libraryRevision
+            )
+        ) {
+            isRetrying = false
             loadThumbnail()
         }
         .onDisappear {
-            if let requestID {
-                PHImageManager.default().cancelImageRequest(requestID)
-            }
+            cancelThumbnailRequest()
+            image = nil
+            didFail = false
+            isRetrying = false
         }
     }
 
     private func loadThumbnail() {
-        let result = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil)
-        guard let asset = result.firstObject else { return }
+        cancelThumbnailRequest()
+        image = nil
+        didFail = false
+        let generation = requestGeneration
+        let requestedAssetID = item.id
+
+        let result = PHAsset.fetchAssets(
+            withLocalIdentifiers: [requestedAssetID],
+            options: nil
+        )
+        guard let asset = result.firstObject else {
+            didFail = true
+            isRetrying = false
+            return
+        }
 
         let options = PHImageRequestOptions()
         options.deliveryMode = .opportunistic
         options.resizeMode = .fast
         options.isNetworkAccessAllowed = true
 
-        requestID = PHImageManager.default().requestImage(
+        let newRequestID = PHImageManager.default().requestImage(
             for: asset,
             targetSize: CGSize(
                 width: size.width * UIScreen.main.scale,
@@ -561,12 +798,56 @@ struct PhotoThumbnailView: View {
             ),
             contentMode: .aspectFill,
             options: options
-        ) { loadedImage, _ in
-            if let loadedImage {
-                Task { @MainActor in
+        ) { loadedImage, info in
+            Task { @MainActor in
+                guard requestGeneration == generation,
+                      item.id == requestedAssetID else {
+                    return
+                }
+
+                let wasCancelled =
+                    (info?[PHImageCancelledKey] as? NSNumber)?.boolValue
+                    == true
+                let isDegraded =
+                    (info?[PHImageResultIsDegradedKey] as? NSNumber)?
+                    .boolValue == true
+                let hasError = info?[PHImageErrorKey] != nil
+
+                if let loadedImage {
                     image = loadedImage
+                    didFail = false
+                    isRetrying = false
+                }
+
+                if wasCancelled || hasError {
+                    requestID = nil
+                    didFail = image == nil
+                    isRetrying = false
+                    return
+                }
+
+                if !isDegraded {
+                    requestID = nil
+                    isRetrying = false
+                    if loadedImage == nil && image == nil {
+                        didFail = true
+                    }
                 }
             }
         }
+
+        if requestGeneration == generation {
+            requestID = newRequestID
+        } else {
+            PHImageManager.default().cancelImageRequest(newRequestID)
+        }
+    }
+
+    private func cancelThumbnailRequest() {
+        requestGeneration &+= 1
+        if let requestID {
+            PHImageManager.default().cancelImageRequest(requestID)
+        }
+        requestID = nil
     }
 }
