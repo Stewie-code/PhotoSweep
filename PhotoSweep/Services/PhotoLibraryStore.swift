@@ -2,13 +2,14 @@ import Photos
 import SwiftUI
 
 @MainActor
-final class PhotoLibraryStore: ObservableObject {
+final class PhotoLibraryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
     @Published private(set) var authorizationStatus: PHAuthorizationStatus
     @Published private(set) var deck: [PhotoDeckItem] = []
     @Published private(set) var currentIndex = 0
     @Published private(set) var pendingDeletionIDs: Set<String> = []
     @Published private(set) var keptCount = 0
     @Published private(set) var isLoadingLibrary = false
+    @Published private(set) var isDeletingPhotos = false
     @Published private(set) var deckOrder: PhotoDeckOrder
     @Published var errorMessage: String?
     @Published var completionMessage: String?
@@ -21,8 +22,11 @@ final class PhotoLibraryStore: ObservableObject {
     private var history: [PhotoDecisionRecord] = []
     private var hasLoadedLibrary = false
     private var progressSaveTask: Task<Void, Never>?
+    private var libraryChangeReloadTask: Task<Void, Never>?
+    private var libraryLoadGeneration = 0
+    private var needsReloadAfterCurrentLoad = false
 
-    init() {
+    override init() {
         let progressFile = PhotoProgressFile()
         self.progressFile = progressFile
         authorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
@@ -33,6 +37,12 @@ final class PhotoLibraryStore: ObservableObject {
         keptIDs = Set(savedProgress.keptIDs)
         pendingDeletionIDs = Set(savedProgress.pendingDeletionIDs)
         keptCount = keptIDs.count
+        super.init()
+        PHPhotoLibrary.shared().register(self)
+    }
+
+    deinit {
+        PHPhotoLibrary.shared().unregisterChangeObserver(self)
     }
 
     var canReadLibrary: Bool {
@@ -58,14 +68,37 @@ final class PhotoLibraryStore: ObservableObject {
             .sorted { ($0.creationDate ?? .distantPast) > ($1.creationDate ?? .distantPast) }
     }
 
+    var pendingDeletionCount: Int {
+        pendingDeletionIDs.reduce(into: 0) { count, identifier in
+            if allItemsByID[identifier] != nil {
+                count += 1
+            }
+        }
+    }
+
     var canUndo: Bool {
         !history.isEmpty
     }
 
     func startIfNeeded() {
-        authorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        guard canReadLibrary, !hasLoadedLibrary else { return }
-        loadLibrary()
+        let newStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        let statusChanged = newStatus != authorizationStatus
+        authorizationStatus = newStatus
+
+        guard canReadLibrary else {
+            invalidateVisibleLibrary()
+            return
+        }
+
+        if statusChanged {
+            requestLibraryReload()
+        } else if authorizationStatus == .limited && hasLoadedLibrary {
+            // The limited selection can change in Settings without changing
+            // the authorization status itself.
+            requestLibraryReload()
+        } else if !hasLoadedLibrary && !isLoadingLibrary {
+            loadLibrary()
+        }
     }
 
     func requestAccess() {
@@ -77,7 +110,9 @@ final class PhotoLibraryStore: ObservableObject {
             }
             authorizationStatus = status
             if canReadLibrary {
-                loadLibrary()
+                requestLibraryReload()
+            } else {
+                invalidateVisibleLibrary()
             }
         }
     }
@@ -87,15 +122,101 @@ final class PhotoLibraryStore: ObservableObject {
 
         isLoadingLibrary = true
         errorMessage = nil
+        libraryLoadGeneration += 1
+        let loadGeneration = libraryLoadGeneration
+        let loadAuthorizationStatus = authorizationStatus
+        let wasAlreadyLoaded = hasLoadedLibrary
 
         Task {
             let allItems = await loader.loadPhotoItems()
+            guard loadGeneration == libraryLoadGeneration, canReadLibrary else {
+                if loadGeneration == libraryLoadGeneration {
+                    isLoadingLibrary = false
+                }
+                return
+            }
+
+            let currentAuthorizationStatus = PHPhotoLibrary.authorizationStatus(
+                for: .readWrite
+            )
+            authorizationStatus = currentAuthorizationStatus
+            if currentAuthorizationStatus != loadAuthorizationStatus {
+                isLoadingLibrary = false
+                needsReloadAfterCurrentLoad = false
+                if canReadLibrary {
+                    requestLibraryReload()
+                } else {
+                    invalidateVisibleLibrary()
+                }
+                return
+            }
+
+            if needsReloadAfterCurrentLoad {
+                needsReloadAfterCurrentLoad = false
+                isLoadingLibrary = false
+                loadLibrary()
+                return
+            }
+
             let availableIDs = Set(allItems.map(\.id))
 
-            keptIDs.formIntersection(availableIDs)
-            pendingDeletionIDs.formIntersection(availableIDs)
-            allItemsByID = Dictionary(uniqueKeysWithValues: allItems.map { ($0.id, $0) })
+            if loadAuthorizationStatus == .authorized,
+               currentAuthorizationStatus == .authorized {
+                keptIDs.formIntersection(availableIDs)
+                pendingDeletionIDs.formIntersection(availableIDs)
+            }
+            let refreshedItemsByID = Dictionary(
+                uniqueKeysWithValues: allItems.map { ($0.id, $0) }
+            )
 
+            if wasAlreadyLoaded {
+                let previousDeckIDs = Set(deck.map(\.id))
+                let reviewedItems = deck.prefix(currentIndex).compactMap {
+                    refreshedItemsByID[$0.id]
+                }
+                var remainingItems = deck.dropFirst(currentIndex).compactMap {
+                    refreshedItemsByID[$0.id]
+                }
+                remainingItems.removeAll {
+                    keptIDs.contains($0.id) || pendingDeletionIDs.contains($0.id)
+                }
+
+                let newUndecidedItems = allItems.filter {
+                    !previousDeckIDs.contains($0.id)
+                        && !keptIDs.contains($0.id)
+                        && !pendingDeletionIDs.contains($0.id)
+                }
+
+                switch deckOrder {
+                case .random:
+                    remainingItems.append(contentsOf: newUndecidedItems.shuffled())
+                case .newestFirst:
+                    remainingItems = ordered(
+                        remainingItems + newUndecidedItems,
+                        using: .newestFirst
+                    )
+                }
+
+                deck = reviewedItems + remainingItems
+                currentIndex = reviewedItems.count
+                allItemsByID = refreshedItemsByID
+                history = history.compactMap { record in
+                    guard let item = refreshedItemsByID[record.item.id] else {
+                        return nil
+                    }
+                    return PhotoDecisionRecord(
+                        item: item,
+                        decision: record.decision
+                    )
+                }
+                keptCount = keptIDs.count
+                hasLoadedLibrary = true
+                isLoadingLibrary = false
+                scheduleProgressSave()
+                return
+            }
+
+            allItemsByID = refreshedItemsByID
             let undecidedItems = allItems.filter {
                 !keptIDs.contains($0.id) && !pendingDeletionIDs.contains($0.id)
             }
@@ -119,8 +240,11 @@ final class PhotoLibraryStore: ObservableObject {
         UserDefaults.standard.set(order.rawValue, forKey: Self.deckOrderDefaultsKey)
     }
 
-    func decideCurrentPhoto(_ decision: PhotoDecision) {
-        guard let item = currentItem else { return }
+    func decideCurrentPhoto(
+        _ decision: PhotoDecision,
+        expectedItemID: String
+    ) {
+        guard let item = currentItem, item.id == expectedItemID else { return }
 
         switch decision {
         case .keep:
@@ -153,15 +277,26 @@ final class PhotoLibraryStore: ObservableObject {
     }
 
     func keepPendingItem(_ item: PhotoDeckItem) {
+        guard !isDeletingPhotos else { return }
         pendingDeletionIDs.remove(item.id)
         keptIDs.insert(item.id)
+        if let historyIndex = history.lastIndex(where: { $0.item.id == item.id }) {
+            history[historyIndex] = PhotoDecisionRecord(
+                item: item,
+                decision: .keep
+            )
+        }
         keptCount = keptIDs.count
         scheduleProgressSave()
     }
 
     func reviewKeptPhotosAgain() {
-        keptIDs.removeAll()
-        keptCount = 0
+        if authorizationStatus == .limited {
+            keptIDs.subtract(allItemsByID.keys)
+        } else {
+            keptIDs.removeAll()
+        }
+        keptCount = keptIDs.count
         hasLoadedLibrary = false
         scheduleProgressSave()
         loadLibrary()
@@ -173,7 +308,8 @@ final class PhotoLibraryStore: ObservableObject {
     }
 
     func deletePendingPhotos() {
-        let identifiers = Array(pendingDeletionIDs)
+        guard !isDeletingPhotos else { return }
+        let identifiers = pendingDeletionItems.map(\.id)
         guard !identifiers.isEmpty else { return }
 
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil)
@@ -182,12 +318,16 @@ final class PhotoLibraryStore: ObservableObject {
             return
         }
 
+        isDeletingPhotos = true
         var availableIdentifiers = Set<String>()
         assets.enumerateObjects { asset, _, _ in
             availableIdentifiers.insert(asset.localIdentifier)
         }
 
         Task {
+            defer {
+                isDeletingPhotos = false
+            }
             do {
                 try await withCheckedThrowingContinuation {
                     (continuation: CheckedContinuation<Void, Error>) in
@@ -254,11 +394,59 @@ final class PhotoLibraryStore: ObservableObject {
         let progressFile = progressFile
 
         progressSaveTask?.cancel()
-        progressSaveTask = Task.detached(priority: .utility) {
+        progressSaveTask = Task {
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             guard !Task.isCancelled else { return }
             progressFile.save(snapshot)
         }
+    }
+
+    nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
+        Task { @MainActor [weak self] in
+            self?.scheduleLibraryReload()
+        }
+    }
+
+    private func scheduleLibraryReload() {
+        libraryChangeReloadTask?.cancel()
+        libraryChangeReloadTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled, let self else { return }
+
+            self.authorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+            if self.canReadLibrary {
+                self.requestLibraryReload()
+            } else {
+                self.invalidateVisibleLibrary()
+            }
+        }
+    }
+
+    private func requestLibraryReload() {
+        guard canReadLibrary else {
+            invalidateVisibleLibrary()
+            return
+        }
+
+        if isLoadingLibrary {
+            needsReloadAfterCurrentLoad = true
+            return
+        }
+
+        loadLibrary()
+    }
+
+    private func invalidateVisibleLibrary() {
+        libraryLoadGeneration += 1
+        libraryChangeReloadTask?.cancel()
+        libraryChangeReloadTask = nil
+        needsReloadAfterCurrentLoad = false
+        hasLoadedLibrary = false
+        isLoadingLibrary = false
+        deck = []
+        currentIndex = 0
+        allItemsByID = [:]
+        history.removeAll()
     }
 }
 

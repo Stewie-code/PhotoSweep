@@ -43,7 +43,7 @@ struct ReviewDeletionView: View {
                                     ZStack(alignment: .topTrailing) {
                                         PhotoThumbnailView(
                                             assetID: item.id,
-                                            size: CGSize(width: 108, height: 126)
+                                            size: CGSize(width: 104, height: 122)
                                         )
                                         .clipShape(RoundedRectangle(cornerRadius: 14))
 
@@ -68,9 +68,12 @@ struct ReviewDeletionView: View {
                                     }
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel("从待删除列表移除")
+                                .accessibilityLabel(
+                                    "将\(item.originalFilename ?? "这张照片")改为保留"
+                                )
                             }
                         }
+                        .disabled(store.isDeletingPhotos)
                     }
                     .padding(20)
                 }
@@ -79,12 +82,17 @@ struct ReviewDeletionView: View {
                     Button(role: .destructive) {
                         showConfirmation = true
                     } label: {
-                        Text("删除 \(store.pendingDeletionIDs.count) 个项目")
+                        Text(
+                            store.isDeletingPhotos
+                                ? "正在处理…"
+                                : "删除 \(store.pendingDeletionCount) 个项目"
+                        )
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(
                         PrimaryButtonStyle(tint: .deleteRed, foreground: .white)
                     )
+                    .disabled(store.isDeletingPhotos)
 
                     Text("删除后会进入系统照片 App 的“最近删除”")
                         .font(.caption)

@@ -3,6 +3,7 @@ import SwiftUI
 struct PhotoCardView: View {
     let item: PhotoDeckItem
     let onDecision: (PhotoDecision) -> Void
+    let onTransitionChanged: (Bool) -> Void
 
     @State private var offset: CGSize = .zero
     @State private var isFinishingGesture = false
@@ -125,6 +126,7 @@ struct PhotoCardView: View {
     private func finish(_ decision: PhotoDecision, exitOffset: CGSize) {
         guard !isFinishingGesture else { return }
         isFinishingGesture = true
+        onTransitionChanged(true)
 
         withAnimation(.easeIn(duration: 0.18)) {
             offset = exitOffset
@@ -133,6 +135,7 @@ struct PhotoCardView: View {
         Task {
             try? await Task.sleep(nanoseconds: 190_000_000)
             onDecision(decision)
+            onTransitionChanged(false)
             offset = .zero
             isFinishingGesture = false
         }

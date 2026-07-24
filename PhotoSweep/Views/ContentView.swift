@@ -86,54 +86,64 @@ private struct PermissionView: View {
     let onShowTutorial: () -> Void
 
     var body: some View {
-        VStack(spacing: 24) {
-            Spacer()
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(spacing: 24) {
+                    Spacer(minLength: 24)
 
-            ZStack {
-                Circle()
-                    .fill(Color.accentCyan.opacity(0.14))
-                    .frame(width: 112, height: 112)
-                Image(systemName: "rectangle.stack.badge.play")
-                    .font(.system(size: 46, weight: .medium))
-                    .foregroundStyle(Color.accentCyan)
-            }
+                    ZStack {
+                        Circle()
+                            .fill(Color.accentCyan.opacity(0.14))
+                            .frame(width: 112, height: 112)
+                        Image(systemName: "rectangle.stack.badge.play")
+                            .font(.system(size: 46, weight: .medium))
+                            .foregroundStyle(Color.accentCyan)
+                    }
 
-            VStack(spacing: 10) {
-                Text("一张一张，轻松整理")
-                    .font(.system(size: 32, weight: .bold, design: .rounded))
-                    .multilineTextAlignment(.center)
-                Text("照片可随机或按拍摄时间出现。左右滑保留，上划加入待删除；Live Photo 和 EXIF 信息都会保留显示。")
+                    VStack(spacing: 10) {
+                        Text("一张一张，轻松整理")
+                            .font(.system(size: 32, weight: .bold, design: .rounded))
+                            .multilineTextAlignment(.center)
+                        Text("照片可随机或按拍摄时间出现。左右滑保留，上划加入待删除；Live Photo 和 EXIF 信息都会保留显示。")
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .lineSpacing(4)
+                    }
+
+                    if status == .denied || status == .restricted {
+                        Button("前往设置") {
+                            guard let url = URL(
+                                string: UIApplication.openSettingsURLString
+                            ) else { return }
+                            UIApplication.shared.open(url)
+                        }
+                        .buttonStyle(PrimaryButtonStyle())
+                    } else {
+                        Button("选择照片权限") {
+                            store.requestAccess()
+                        }
+                        .buttonStyle(PrimaryButtonStyle())
+                    }
+
+                    Label(
+                        "删除前还会有待删除列表和系统确认",
+                        systemImage: "checkmark.shield"
+                    )
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(4)
-            }
 
-            if status == .denied || status == .restricted {
-                Button("前往设置") {
-                    guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-                    UIApplication.shared.open(url)
+                    Button("重新查看新手教程") {
+                        onShowTutorial()
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Color.accentCyan)
+
+                    Spacer(minLength: 24)
                 }
-                .buttonStyle(PrimaryButtonStyle())
-            } else {
-                Button("选择照片权限") {
-                    store.requestAccess()
-                }
-                .buttonStyle(PrimaryButtonStyle())
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                .padding(28)
             }
-
-            Label("删除前还会有待删除列表和系统确认", systemImage: "checkmark.shield")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-
-            Button("重新查看新手教程") {
-                onShowTutorial()
-            }
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(Color.accentCyan)
-
-            Spacer()
         }
-        .padding(28)
         .navigationTitle("照片清理")
     }
 }
@@ -141,15 +151,23 @@ private struct PermissionView: View {
 private struct PhotoDeckHomeView: View {
     @EnvironmentObject private var store: PhotoLibraryStore
     @Environment(\.scenePhase) private var scenePhase
+    @State private var isCardTransitioning = false
     let onShowTutorial: () -> Void
 
     var body: some View {
         VStack(spacing: 10) {
             if store.isLimited {
-                Label(
-                    "当前只会显示你授权的照片",
-                    systemImage: "hand.raised.fill"
-                )
+                HStack(spacing: 8) {
+                    Label(
+                        "当前只会显示你授权的照片",
+                        systemImage: "hand.raised.fill"
+                    )
+                    Spacer(minLength: 4)
+                    Button("管理") {
+                        presentLimitedLibraryPicker()
+                    }
+                    .fontWeight(.semibold)
+                }
                 .font(.caption)
                 .foregroundStyle(Color.accentCyan)
             }
@@ -158,9 +176,18 @@ private struct PhotoDeckHomeView: View {
                 if store.isLoadingLibrary {
                     loadingState
                 } else if let item = store.currentItem {
-                    PhotoCardView(item: item) { decision in
-                        store.decideCurrentPhoto(decision)
-                    }
+                    PhotoCardView(
+                        item: item,
+                        onDecision: { decision in
+                            store.decideCurrentPhoto(
+                                decision,
+                                expectedItemID: item.id
+                            )
+                        },
+                        onTransitionChanged: { isTransitioning in
+                            isCardTransitioning = isTransitioning
+                        }
+                    )
                     .id(item.id)
                 } else {
                     finishedState
@@ -171,16 +198,17 @@ private struct PhotoDeckHomeView: View {
         .padding(.horizontal, 10)
         .padding(.bottom, 10)
         .task(id: mediaPreloadItemIDs) {
+            guard scenePhase == .active else { return }
             PhotoMediaPipeline.shared.prepare(items: mediaPreloadItems)
         }
         .onDisappear {
-            PhotoMediaPipeline.shared.prepare(items: [])
+            PhotoMediaPipeline.shared.suspend()
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 PhotoMediaPipeline.shared.prepare(items: mediaPreloadItems)
             } else if newPhase == .background {
-                PhotoMediaPipeline.shared.prepare(items: [])
+                PhotoMediaPipeline.shared.suspend()
             }
         }
         .navigationTitle("")
@@ -188,6 +216,7 @@ private struct PhotoDeckHomeView: View {
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 orderMenu
+                    .disabled(isCardTransitioning)
             }
 
             ToolbarItem(placement: .principal) {
@@ -210,11 +239,13 @@ private struct PhotoDeckHomeView: View {
                     ReviewDeletionView()
                 } label: {
                     Label(
-                        "\(store.pendingDeletionIDs.count)",
+                        "\(store.pendingDeletionCount)",
                         systemImage: "trash"
                     )
                 }
-                .disabled(store.pendingDeletionIDs.isEmpty)
+                .disabled(store.pendingDeletionCount == 0 || isCardTransitioning)
+                .accessibilityLabel("待删除照片")
+                .accessibilityValue("\(store.pendingDeletionCount) 张")
 
                 Spacer()
 
@@ -223,7 +254,7 @@ private struct PhotoDeckHomeView: View {
                 } label: {
                     Label("撤回", systemImage: "arrow.uturn.backward")
                 }
-                .disabled(!store.canUndo)
+                .disabled(!store.canUndo || isCardTransitioning)
             }
         }
     }
@@ -238,6 +269,23 @@ private struct PhotoDeckHomeView: View {
         )
         guard lowerBound <= upperBound else { return [] }
         return Array(store.deck[lowerBound...upperBound])
+    }
+
+    private func presentLimitedLibraryPicker() {
+        guard let windowScene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive }),
+              let rootViewController = windowScene.windows
+            .first(where: \.isKeyWindow)?
+            .rootViewController else {
+            return
+        }
+
+        var presenter = rootViewController
+        while let presentedViewController = presenter.presentedViewController {
+            presenter = presentedViewController
+        }
+        PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: presenter)
     }
 
     private var mediaPreloadItemIDs: [String] {
@@ -294,11 +342,11 @@ private struct PhotoDeckHomeView: View {
             VStack(spacing: 7) {
                 Text("这轮看完了")
                     .font(.title.bold())
-                Text("已保留 \(store.keptCount) 张，待删除 \(store.pendingDeletionIDs.count) 张。")
+                Text("已保留 \(store.keptCount) 张，待删除 \(store.pendingDeletionCount) 张。")
                     .foregroundStyle(.secondary)
             }
 
-            if !store.pendingDeletionIDs.isEmpty {
+            if store.pendingDeletionCount > 0 {
                 NavigationLink {
                     ReviewDeletionView()
                 } label: {

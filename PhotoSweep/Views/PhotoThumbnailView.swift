@@ -18,9 +18,38 @@ struct PhotoMediaView: View {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
+            } else if loader.didFail {
+                VStack(spacing: 12) {
+                    Image(systemName: "photo.badge.exclamationmark")
+                        .font(.title)
+                    Text("照片加载失败")
+                        .font(.caption)
+                    Button("重新加载") {
+                        loader.retry(item: item)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .foregroundStyle(.white)
             } else {
                 ProgressView()
                     .tint(.white)
+            }
+
+            if loader.didFail,
+               loader.image != nil || loader.livePhoto != nil {
+                Button {
+                    loader.retry(item: item)
+                } label: {
+                    Label("完整原件加载失败，点此重试", systemImage: "arrow.clockwise")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.white)
+                .frame(maxHeight: .infinity, alignment: .bottom)
+                .padding(.bottom, 16)
             }
         }
         .task(id: item.id) {
@@ -36,6 +65,7 @@ struct PhotoMediaView: View {
 private final class PhotoMediaLoader: ObservableObject {
     @Published var image: UIImage?
     @Published var livePhoto: PHLivePhoto?
+    @Published var didFail = false
 
     private var observation: PhotoMediaPipeline.Observation?
     private var itemID: String?
@@ -44,17 +74,31 @@ private final class PhotoMediaLoader: ObservableObject {
         cancel()
         image = nil
         livePhoto = nil
+        didFail = false
         itemID = item.id
 
-        observation = PhotoMediaPipeline.shared.observe(item: item) { [weak self] media in
+        observation = PhotoMediaPipeline.shared.observe(item: item) { [weak self] update in
             guard self?.itemID == item.id else { return }
-            switch media {
-            case .image(let image):
+            switch update {
+            case .media(.image(let image)):
+                self?.didFail = false
                 self?.image = image
-            case .livePhoto(let livePhoto):
+            case .media(.livePhoto(let livePhoto)):
+                self?.didFail = false
                 self?.livePhoto = livePhoto
+            case .failure:
+                self?.didFail = true
             }
         }
+    }
+
+    func retry(item: PhotoDeckItem) {
+        guard itemID == item.id else {
+            load(item: item)
+            return
+        }
+        didFail = false
+        PhotoMediaPipeline.shared.retry(item: item)
     }
 
     func cancel() {
@@ -83,15 +127,25 @@ final class PhotoMediaPipeline {
         case livePhoto(PHLivePhoto)
     }
 
+    fileprivate enum Update {
+        case media(Media)
+        case failure
+    }
+
     private struct RequestState {
         let generation: UUID
         var requestID: PHImageRequestID
-        var observers: [UUID: (Media) -> Void]
+    }
+
+    private struct Subscription {
+        let onUpdate: (Update) -> Void
     }
 
     private let imageManager = PHCachingImageManager()
     private var cache: [String: Media] = [:]
     private var requests: [String: RequestState] = [:]
+    private var subscriptions: [String: [UUID: Subscription]] = [:]
+    private var failedItemIDs: Set<String> = []
     private var retainedItemIDs: Set<String> = []
     private var preheatedAssets: [String: PHAsset] = [:]
     private var memoryWarningObserver: NSObjectProtocol?
@@ -123,61 +177,105 @@ final class PhotoMediaPipeline {
         let mediaItems = Array(items.prefix(Self.retainedFullMediaCount))
         let newItemIDs = Set(mediaItems.map(\.id))
         retainedItemIDs = newItemIDs
+        let observedItemIDs = Set(
+            subscriptions.compactMap { itemID, itemSubscriptions in
+                itemSubscriptions.isEmpty ? nil : itemID
+            }
+        )
+        let requiredItemIDs = newItemIDs.union(observedItemIDs)
 
         let cachedItemIDsToRemove = cache.keys.filter {
-            !newItemIDs.contains($0)
+            !requiredItemIDs.contains($0)
         }
         for itemID in cachedItemIDsToRemove {
             cache.removeValue(forKey: itemID)
         }
 
         let requestedItemIDsToRemove = requests.keys.filter {
-            !newItemIDs.contains($0)
+            !requiredItemIDs.contains($0)
         }
         for itemID in requestedItemIDsToRemove {
-            guard let request = requests[itemID] else { continue }
+            guard let request = requests.removeValue(forKey: itemID) else {
+                continue
+            }
             imageManager.cancelImageRequest(request.requestID)
-            requests.removeValue(forKey: itemID)
         }
 
-        for item in mediaItems where cache[item.id] == nil && requests[item.id] == nil {
+        failedItemIDs.formIntersection(requiredItemIDs)
+
+        for item in mediaItems
+        where cache[item.id] == nil
+            && requests[item.id] == nil
+            && !failedItemIDs.contains(item.id) {
             startRequest(for: item)
+        }
+    }
+
+    func suspend() {
+        updateImagePreheating(items: [])
+        retainedItemIDs.removeAll()
+        let observedItemIDs = Set(
+            subscriptions.compactMap { itemID, itemSubscriptions in
+                itemSubscriptions.isEmpty ? nil : itemID
+            }
+        )
+        for itemID in cache.keys where !observedItemIDs.contains(itemID) {
+            cache.removeValue(forKey: itemID)
+        }
+
+        let requestsToCancel = Array(requests.values)
+        requests.removeAll()
+        for request in requestsToCancel {
+            imageManager.cancelImageRequest(request.requestID)
         }
     }
 
     fileprivate func observe(
         item: PhotoDeckItem,
-        onUpdate: @escaping (Media) -> Void
+        onUpdate: @escaping (Update) -> Void
     ) -> Observation {
         let observation = Observation(itemID: item.id, id: UUID())
+        subscriptions[item.id, default: [:]][observation.id] = Subscription(
+            onUpdate: onUpdate
+        )
 
         if let cachedMedia = cache[item.id] {
-            onUpdate(cachedMedia)
-        }
-
-        if var request = requests[item.id] {
-            request.observers[observation.id] = onUpdate
-            requests[item.id] = request
-        } else if cache[item.id] == nil {
-            startRequest(
-                for: item,
-                observers: [observation.id: onUpdate]
-            )
+            onUpdate(.media(cachedMedia))
+        } else if failedItemIDs.contains(item.id) {
+            onUpdate(.failure)
+        } else if requests[item.id] == nil {
+            startRequest(for: item)
         }
 
         return observation
     }
 
     fileprivate func removeObservation(_ observation: Observation) {
-        guard var request = requests[observation.itemID] else { return }
-        request.observers.removeValue(forKey: observation.id)
-        requests[observation.itemID] = request
+        subscriptions[observation.itemID]?.removeValue(forKey: observation.id)
+        if subscriptions[observation.itemID]?.isEmpty == true {
+            subscriptions.removeValue(forKey: observation.itemID)
+        }
+
+        guard !retainedItemIDs.contains(observation.itemID) else { return }
+        cache.removeValue(forKey: observation.itemID)
+        failedItemIDs.remove(observation.itemID)
+        if let request = requests.removeValue(forKey: observation.itemID) {
+            imageManager.cancelImageRequest(request.requestID)
+        }
     }
 
-    private func startRequest(
-        for item: PhotoDeckItem,
-        observers: [UUID: (Media) -> Void] = [:]
-    ) {
+    fileprivate func retry(item: PhotoDeckItem) {
+        failedItemIDs.remove(item.id)
+        cache.removeValue(forKey: item.id)
+        if let request = requests.removeValue(forKey: item.id) {
+            imageManager.cancelImageRequest(request.requestID)
+        }
+        startRequest(for: item)
+    }
+
+    private func startRequest(for item: PhotoDeckItem) {
+        guard requests[item.id] == nil, cache[item.id] == nil else { return }
+
         let asset: PHAsset
         if let preheatedAsset = preheatedAssets[item.id] {
             asset = preheatedAsset
@@ -186,15 +284,17 @@ final class PhotoMediaPipeline {
                 withLocalIdentifiers: [item.id],
                 options: nil
             )
-            guard let fetchedAsset = fetchResult.firstObject else { return }
+            guard let fetchedAsset = fetchResult.firstObject else {
+                failRequest(for: item.id)
+                return
+            }
             asset = fetchedAsset
         }
 
         let generation = UUID()
         requests[item.id] = RequestState(
             generation: generation,
-            requestID: PHInvalidImageRequestID,
-            observers: observers
+            requestID: PHInvalidImageRequestID
         )
 
         let requestID: PHImageRequestID
@@ -316,7 +416,7 @@ final class PhotoMediaPipeline {
         }
 
         let unobservedItemIDs = requests.compactMap { itemID, request in
-            request.observers.isEmpty ? itemID : nil
+            subscriptions[itemID]?.isEmpty == false ? nil : itemID
         }
         for itemID in unobservedItemIDs {
             guard let request = requests.removeValue(forKey: itemID) else { continue }
@@ -335,25 +435,45 @@ final class PhotoMediaPipeline {
 
         let wasCancelled = (info?[PHImageCancelledKey] as? Bool) == true
         let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) == true
+        let hasError = info?[PHImageErrorKey] != nil
 
-        if wasCancelled {
+        if wasCancelled || hasError {
             requests.removeValue(forKey: itemID)
+            if cache[itemID] == nil {
+                failRequest(for: itemID)
+            }
             return
         }
 
         if let media {
-            if retainedItemIDs.contains(itemID) || !request.observers.isEmpty {
+            if !isDegraded,
+               retainedItemIDs.contains(itemID)
+                || subscriptions[itemID]?.isEmpty == false {
                 cache[itemID] = media
             }
-            for observer in request.observers.values {
-                observer(media)
-            }
+            failedItemIDs.remove(itemID)
+            notify(.media(media), for: itemID)
         }
 
         if isDegraded {
-            requests[itemID] = request
+            return
         } else {
             requests.removeValue(forKey: itemID)
+            if media == nil && cache[itemID] == nil {
+                failRequest(for: itemID)
+            }
+        }
+    }
+
+    private func failRequest(for itemID: String) {
+        failedItemIDs.insert(itemID)
+        notify(.failure, for: itemID)
+    }
+
+    private func notify(_ update: Update, for itemID: String) {
+        guard let itemSubscriptions = subscriptions[itemID] else { return }
+        for subscription in itemSubscriptions.values {
+            subscription.onUpdate(update)
         }
     }
 }
@@ -376,8 +496,10 @@ private struct LivePhotoPlayerView: UIViewRepresentable {
     func updateUIView(_ view: PHLivePhotoView, context: Context) {
         view.livePhoto = livePhoto
 
-        if context.coordinator.lastAssetID != assetID {
+        if context.coordinator.lastAssetID != assetID
+            || context.coordinator.lastLivePhoto !== livePhoto {
             context.coordinator.lastAssetID = assetID
+            context.coordinator.lastLivePhoto = livePhoto
             DispatchQueue.main.async {
                 view.startPlayback(with: .hint)
             }
@@ -386,6 +508,7 @@ private struct LivePhotoPlayerView: UIViewRepresentable {
 
     final class Coordinator {
         var lastAssetID: String?
+        var lastLivePhoto: PHLivePhoto?
     }
 }
 
