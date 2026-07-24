@@ -17,6 +17,7 @@
 		B10000000000000000000008 /* PhotoMetadataView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000008 /* PhotoMetadataView.swift */; };
 		B10000000000000000000009 /* ReviewDeletionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000009 /* ReviewDeletionView.swift */; };
 		B1000000000000000000000A /* Style.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000A /* Style.swift */; };
+		B20000000000000000000001 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000001 /* OnboardingView.swift */; };
 		B1000000000000000000000B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000B /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -31,6 +32,7 @@
 		F10000000000000000000008 /* PhotoMetadataView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoMetadataView.swift; sourceTree = "<group>"; };
 		F10000000000000000000009 /* ReviewDeletionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewDeletionView.swift; sourceTree = "<group>"; };
 		F1000000000000000000000A /* Style.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Style.swift; sourceTree = "<group>"; };
+		F20000000000000000000001 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
 		F1000000000000000000000B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F1000000000000000000000C /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		F1000000000000000000000D /* PhotoSweep.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PhotoSweep.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -94,6 +96,7 @@
 				F10000000000000000000008 /* PhotoMetadataView.swift */,
 				F10000000000000000000009 /* ReviewDeletionView.swift */,
 				F1000000000000000000000A /* Style.swift */,
+				F20000000000000000000001 /* OnboardingView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -193,6 +196,7 @@
 				B10000000000000000000008 /* PhotoMetadataView.swift in Sources */,
 				B10000000000000000000009 /* ReviewDeletionView.swift in Sources */,
 				B1000000000000000000000A /* Style.swift in Sources */,
+				B20000000000000000000001 /* OnboardingView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

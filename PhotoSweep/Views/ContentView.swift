@@ -5,18 +5,41 @@ import UIKit
 struct ContentView: View {
     @EnvironmentObject private var store: PhotoLibraryStore
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("PhotoSweep.hasCompletedOnboarding.v1")
+    private var hasCompletedOnboarding = false
+    @State private var isShowingTutorial = false
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if store.canReadLibrary {
-                    PhotoDeckHomeView()
-                } else {
-                    PermissionView(status: store.authorizationStatus)
+        Group {
+            if hasCompletedOnboarding {
+                NavigationStack {
+                    Group {
+                        if store.canReadLibrary {
+                            PhotoDeckHomeView {
+                                isShowingTutorial = true
+                            }
+                        } else {
+                            PermissionView(
+                                status: store.authorizationStatus
+                            ) {
+                                isShowingTutorial = true
+                            }
+                        }
+                    }
+                    .background(Color.appBackground.ignoresSafeArea())
+                    .toolbarColorScheme(.dark, for: .navigationBar)
+                }
+            } else {
+                OnboardingView {
+                    hasCompletedOnboarding = true
                 }
             }
-            .background(Color.appBackground.ignoresSafeArea())
-            .toolbarColorScheme(.dark, for: .navigationBar)
+        }
+        .background(Color.appBackground.ignoresSafeArea())
+        .fullScreenCover(isPresented: $isShowingTutorial) {
+            OnboardingView(isReplay: true) {
+                isShowingTutorial = false
+            }
         }
         .task {
             store.startIfNeeded()
@@ -60,6 +83,7 @@ struct ContentView: View {
 private struct PermissionView: View {
     @EnvironmentObject private var store: PhotoLibraryStore
     let status: PHAuthorizationStatus
+    let onShowTutorial: () -> Void
 
     var body: some View {
         VStack(spacing: 24) {
@@ -101,6 +125,12 @@ private struct PermissionView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
 
+            Button("重新查看新手教程") {
+                onShowTutorial()
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Color.accentCyan)
+
             Spacer()
         }
         .padding(28)
@@ -110,6 +140,7 @@ private struct PermissionView: View {
 
 private struct PhotoDeckHomeView: View {
     @EnvironmentObject private var store: PhotoLibraryStore
+    let onShowTutorial: () -> Void
 
     var body: some View {
         VStack(spacing: 10) {
@@ -145,10 +176,19 @@ private struct PhotoDeckHomeView: View {
                 orderMenu
             }
 
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .principal) {
                 Text("剩余 \(store.remainingCount) 张")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
+            }
+
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    onShowTutorial()
+                } label: {
+                    Image(systemName: "questionmark.circle")
+                }
+                .accessibilityLabel("查看新手教程")
             }
 
             ToolbarItemGroup(placement: .bottomBar) {
@@ -167,7 +207,7 @@ private struct PhotoDeckHomeView: View {
                 Button {
                     store.undoLastDecision()
                 } label: {
-                    Label("撤销", systemImage: "arrow.uturn.backward")
+                    Label("撤回", systemImage: "arrow.uturn.backward")
                 }
                 .disabled(!store.canUndo)
             }
@@ -190,7 +230,6 @@ private struct PhotoDeckHomeView: View {
             }
         } label: {
             HStack(spacing: 4) {
-                Text("排序方式：")
                 Image(systemName: store.deckOrder.systemImage)
                     .font(.caption2.weight(.semibold))
                 Text(store.deckOrder.title)
