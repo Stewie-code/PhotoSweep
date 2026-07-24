@@ -140,6 +140,7 @@ private struct PermissionView: View {
 
 private struct PhotoDeckHomeView: View {
     @EnvironmentObject private var store: PhotoLibraryStore
+    @Environment(\.scenePhase) private var scenePhase
     let onShowTutorial: () -> Void
 
     var body: some View {
@@ -169,6 +170,19 @@ private struct PhotoDeckHomeView: View {
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 10)
+        .task(id: mediaPreloadItemIDs) {
+            PhotoMediaPipeline.shared.prepare(items: mediaPreloadItems)
+        }
+        .onDisappear {
+            PhotoMediaPipeline.shared.prepare(items: [])
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                PhotoMediaPipeline.shared.prepare(items: mediaPreloadItems)
+            } else if newPhase == .background {
+                PhotoMediaPipeline.shared.prepare(items: [])
+            }
+        }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -212,6 +226,22 @@ private struct PhotoDeckHomeView: View {
                 .disabled(!store.canUndo)
             }
         }
+    }
+
+    private var mediaPreloadItems: [PhotoDeckItem] {
+        guard !store.deck.isEmpty else { return [] }
+
+        let lowerBound = store.currentIndex
+        let upperBound = min(
+            store.deck.count - 1,
+            store.currentIndex + PhotoMediaPipeline.preheatItemCount - 1
+        )
+        guard lowerBound <= upperBound else { return [] }
+        return Array(store.deck[lowerBound...upperBound])
+    }
+
+    private var mediaPreloadItemIDs: [String] {
+        mediaPreloadItems.map(\.id)
     }
 
     private var orderMenu: some View {

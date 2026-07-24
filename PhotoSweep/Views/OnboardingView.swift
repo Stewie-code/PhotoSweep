@@ -104,6 +104,25 @@ struct OnboardingView: View {
     private var pages: [OnboardingPage] {
         [
             OnboardingPage(
+                artwork: .library,
+                tint: .white,
+                eyebrow: "欢迎使用",
+                title: "一张一张，轻松整理",
+                message: "照片可以随机出现，也可以按拍摄时间查看。Live Photo 和详细 EXIF 都会正常显示。",
+                tips: [
+                    OnboardingTip(
+                        systemImage: "shuffle",
+                        text: "随机顺序或拍摄时间顺序",
+                        tint: .white
+                    ),
+                    OnboardingTip(
+                        systemImage: "livephoto",
+                        text: "支持 Live Photo 与拍摄参数",
+                        tint: .white
+                    )
+                ]
+            ),
+            OnboardingPage(
                 artwork: .privacy,
                 tint: .white,
                 eyebrow: "隐私保护",
@@ -127,25 +146,6 @@ struct OnboardingView: View {
                     )
                 ],
                 footnote: "部分功能可能使用网络；在设备上开启“优化 iPhone 储存空间”后，PhotoSweep 会在需要时从 iCloud 下载尚未保存在设备上的照片原件；查看拍摄地点时，地图服务也可能联网。使用 iCloud 照片时，删除操作会同步到你的其他设备。"
-            ),
-            OnboardingPage(
-                artwork: .library,
-                tint: .white,
-                eyebrow: "欢迎使用",
-                title: "一张一张，轻松整理",
-                message: "照片可以随机出现，也可以按拍摄时间查看。Live Photo 和详细 EXIF 都会正常显示。",
-                tips: [
-                    OnboardingTip(
-                        systemImage: "shuffle",
-                        text: "随机顺序或拍摄时间顺序",
-                        tint: .white
-                    ),
-                    OnboardingTip(
-                        systemImage: "livephoto",
-                        text: "支持 Live Photo 与拍摄参数",
-                        tint: .white
-                    )
-                ]
             ),
             OnboardingPage(
                 artwork: .gestures,
