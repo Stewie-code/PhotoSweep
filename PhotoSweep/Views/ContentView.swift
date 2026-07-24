@@ -363,11 +363,13 @@ private struct PhotoDeckHomeView: View {
             .buttonStyle(.bordered)
             .tint(.white)
 
-            Button("重新查看已保留照片") {
+            Button {
                 store.reviewKeptPhotosAgain()
+            } label: {
+                Label("再次整理已保留照片", systemImage: "arrow.clockwise")
             }
-            .font(.footnote)
-            .foregroundStyle(.secondary)
+            .buttonStyle(.bordered)
+            .tint(.white)
 
             Spacer()
         }
