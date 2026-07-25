@@ -3,6 +3,7 @@ import SwiftUI
 struct PhotoCardView: View {
     let item: PhotoDeckItem
     let libraryRevision: Int
+    let automaticallyPlaysLivePhoto: Bool
     let isInteractionEnabled: Bool
     let onDecision: (PhotoDecision) -> Void
     let onTransitionChanged: (Bool) -> Void
@@ -16,7 +17,9 @@ struct PhotoCardView: View {
                 ZStack(alignment: .topLeading) {
                     PhotoMediaView(
                         item: item,
-                        libraryRevision: libraryRevision
+                        libraryRevision: libraryRevision,
+                        automaticallyPlaysLivePhoto:
+                            automaticallyPlaysLivePhoto
                     )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 

@@ -203,6 +203,7 @@ private struct PhotoDeckHomeView: View {
     @EnvironmentObject private var store: PhotoLibraryStore
     @Environment(\.scenePhase) private var scenePhase
     @State private var isCardTransitioning = false
+    @State private var hasStartedReviewing = false
     let onShowTutorial: () -> Void
 
     var body: some View {
@@ -251,10 +252,12 @@ private struct PhotoDeckHomeView: View {
                     PhotoCardView(
                         item: item,
                         libraryRevision: store.libraryRevision,
+                        automaticallyPlaysLivePhoto: hasStartedReviewing,
                         isInteractionEnabled:
                             store.isProgressPersistenceAvailable
                             && !store.isDeletingPhotos,
                         onDecision: { decision in
+                            hasStartedReviewing = true
                             store.decideCurrentPhoto(
                                 decision,
                                 expectedItemID: item.id

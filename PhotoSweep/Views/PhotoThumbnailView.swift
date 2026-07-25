@@ -6,6 +6,7 @@ import UIKit
 struct PhotoMediaView: View {
     let item: PhotoDeckItem
     let libraryRevision: Int
+    let automaticallyPlaysLivePhoto: Bool
 
     @StateObject private var loader = PhotoMediaLoader()
 
@@ -14,7 +15,11 @@ struct PhotoMediaView: View {
             Color.black
 
             if let livePhoto = loader.livePhoto {
-                LivePhotoPlayerView(livePhoto: livePhoto, assetID: item.id)
+                LivePhotoPlayerView(
+                    livePhoto: livePhoto,
+                    assetID: item.id,
+                    automaticallyPlays: automaticallyPlaysLivePhoto
+                )
             } else if let image = loader.image {
                 Image(uiImage: image)
                     .resizable()
@@ -523,6 +528,7 @@ final class PhotoMediaPipeline {
 private struct LivePhotoPlayerView: UIViewRepresentable {
     let livePhoto: PHLivePhoto
     let assetID: String
+    let automaticallyPlays: Bool
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -544,7 +550,10 @@ private struct LivePhotoPlayerView: UIViewRepresentable {
             || context.coordinator.lastLivePhoto !== livePhoto {
             context.coordinator.lastAssetID = assetID
             context.coordinator.lastLivePhoto = livePhoto
-            view.present(livePhoto)
+            view.present(
+                livePhoto,
+                automaticallyPlay: automaticallyPlays
+            )
         }
     }
 
@@ -573,7 +582,10 @@ private final class AutoPlayingLivePhotoView:
     private var didBeginAutomaticPlayback = false
     private var automaticPlaybackTask: Task<Void, Never>?
 
-    func present(_ livePhoto: PHLivePhoto) {
+    func present(
+        _ livePhoto: PHLivePhoto,
+        automaticallyPlay: Bool
+    ) {
         guard self.livePhoto !== livePhoto else { return }
 
         automaticPlaybackTask?.cancel()
@@ -581,9 +593,11 @@ private final class AutoPlayingLivePhotoView:
         stopPlayback()
         self.livePhoto = livePhoto
         playbackGeneration &+= 1
-        shouldStartAutomatically = true
+        shouldStartAutomatically = automaticallyPlay
         didBeginAutomaticPlayback = false
-        startAutomaticPlaybackIfReady()
+        if automaticallyPlay {
+            startAutomaticPlaybackIfReady()
+        }
     }
 
     override func didMoveToWindow() {
